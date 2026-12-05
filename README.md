@@ -11,7 +11,7 @@
 
 外部APIの作成・削除は、二段階確認、競合確認、監査ログ、リソース所有権確認を通過した操作だけが実行します。
 
-初期Tursoスキーマは [`db/migrations/0001_initial.sql`](./db/migrations/0001_initial.sql)、自動削除日時の追加は [`db/migrations/0002_add_delete_at.sql`](./db/migrations/0002_add_delete_at.sql) で管理します。`CRON_SECRET` をVercelのProduction環境へ設定し、Cronの認証に使用します。Cronは5分ごとに期限を確認し、外部設定の所有権を確認できるものだけを削除します。
+初期Tursoスキーマは [`db/migrations/0001_initial.sql`](./db/migrations/0001_initial.sql)、自動削除日時の追加は [`db/migrations/0002_add_delete_at.sql`](./db/migrations/0002_add_delete_at.sql) で管理します。`CRON_SECRET` をVercelのProduction環境へ設定し、Cronの認証に使用します。Cronは1日1回（日本時間 3:00）期限を確認し、外部設定の所有権を確認できるものだけを削除します。
 
 ## 初回セットアップ
 
