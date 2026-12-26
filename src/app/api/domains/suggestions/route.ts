@@ -1,8 +1,9 @@
 import { generateDomainSuggestions, suggestionRequestSchema } from "@/lib/domain-suggestions";
-import { isAdmin } from "@/lib/auth";
+import { rejectUnlessAdmin } from "@/lib/auth";
 
 export async function POST(request: Request) {
-  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
+  const rejection = await rejectUnlessAdmin(request);
+  if (rejection) return rejection;
   const input = suggestionRequestSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) return Response.json({ error: "invalid_input" }, { status: 400 });
   try {

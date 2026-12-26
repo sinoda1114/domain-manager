@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { findManagedDomain, updateDomainDeleteAt } from "@/infrastructure/db/domain-repository";
-import { isAdmin } from "@/lib/auth";
+import { rejectUnlessAdmin } from "@/lib/auth";
 
 const inputSchema = z.object({
   domainId: z.uuid(),
@@ -9,7 +9,8 @@ const inputSchema = z.object({
 });
 
 export async function PATCH(request: Request) {
-  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
+  const rejection = await rejectUnlessAdmin(request);
+  if (rejection) return rejection;
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "日時の指定を確認してください。" }, { status: 400 });
   if (parsed.data.deleteAt && Date.parse(parsed.data.deleteAt) <= Date.now()) return Response.json({ error: "削除日時は現在より後に指定してください。" }, { status: 400 });
