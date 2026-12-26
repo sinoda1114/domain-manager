@@ -132,11 +132,12 @@ export async function reserveExecution(domainId: string, operationId: string): P
 
 export async function finishExecution(domainId: string, operationId: string, providerDomainId: string, dnsRecordId?: string): Promise<void> {
   // Vercel の外部 ID は FQDN なので、削除済みの同名ドメインの行が UNIQUE に残っている。その行は新しいドメインへ付け替える。
+  // 遅れて終わった前の削除処理が新しい所有情報を消さないよう、行の ID も変える。
   const recordResource = (provider: string, resourceType: string, externalId: string) => ({
     sql: `INSERT INTO managed_resources (id, domain_id, provider, resource_type, external_id, external_name, created_by_operation_id, ownership_fingerprint)
           SELECT ?, id, ?, ?, ?, fqdn, ?, ? FROM domains WHERE id = ?
           ON CONFLICT(provider, resource_type, external_id) DO UPDATE SET
-            domain_id = excluded.domain_id, external_name = excluded.external_name, created_by_operation_id = excluded.created_by_operation_id,
+            id = excluded.id, domain_id = excluded.domain_id, external_name = excluded.external_name, created_by_operation_id = excluded.created_by_operation_id,
             ownership_fingerprint = excluded.ownership_fingerprint, deleted_at = NULL
           WHERE managed_resources.deleted_at IS NOT NULL`,
     args: [randomUUID(), provider, resourceType, externalId, operationId, `${domainId}:${externalId}`, domainId],

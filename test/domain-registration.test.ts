@@ -42,6 +42,19 @@ describe("サブドメインの反映", () => {
     expect(app.providers.dnsRecords.size).toBe(0);
   });
 
+  it("前の削除処理が遅れて終わっても、再登録したドメインの所有情報を消さない", async () => {
+    const { listOwnedManagedResources, markManagedResourceDeleted } = await import("@/infrastructure/db/domain-repository");
+    const first = await app.createDraft();
+    await app.execute(first);
+    const staleResources = await listOwnedManagedResources(first.id);
+    await app.remove(first);
+    const second = await app.createDraft();
+    await app.execute(second);
+
+    for (const resource of staleResources) await markManagedResourceDeleted(resource.id);
+    expect((await listOwnedManagedResources(second.id)).map((resource) => resource.resourceType).sort()).toEqual(["custom_domain", "dns_record"]);
+  });
+
   it("反映後の状態の保存に失敗しても、公開中の DNS を消さない", async () => {
     const verification = await import("@/lib/domain-verification");
     vi.spyOn(verification, "verifyPublicDomain").mockResolvedValue("Active");
