@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # 画面にも処理にも影響しない変更では、Vercel の 1 日のデプロイ回数を使わない
-    paths-ignore: ['**/*.md', '.github/ISSUE_TEMPLATE/**', '.github/dependabot.yml', '.github/workflows/ci.yml', '.github/workflows/pr-triage.yml', 'e2e/**', 'test/**']
+    paths-ignore: ['**/*.md', '.github/ISSUE_TEMPLATE/**', '.github/dependabot.yml', '.github/workflows/ci.yml', '.github/workflows/pr-triage.yml', 'e2e/**', 'test/**', '.github/ci.env', 'playwright.config.ts', 'vitest.config.mts']
 
 concurrency:
   group: deploy-${{ github.ref }}

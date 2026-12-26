@@ -10,14 +10,14 @@ const normalize = (value: unknown) => typeof value === "string" ? value.replace(
 // Vercel は cname.vercel-dns.com のほかに、プロジェクト専用の *.vercel-dns-017.com なども案内する。
 const isVercelTarget = (content: string) => /(?:^|\.)vercel-dns(?:-\d+)?\.com$/.test(content);
 
-async function isWorkersDomainAttached(fqdn: string, env: ReturnType<typeof getProviderEnv>) {
+async function findWorkersDomain(fqdn: string, env: ReturnType<typeof getProviderEnv>) {
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains?hostname=${encodeURIComponent(fqdn)}`, {
     headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` },
     cache: "no-store",
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.success || !Array.isArray(body.result)) throw new Error("workers_check_failed");
-  return body.result.some((entry: { hostname?: unknown }) => normalize(entry?.hostname) === normalize(fqdn));
+  return body.result.find((entry: { hostname?: unknown }) => normalize(entry?.hostname) === normalize(fqdn)) as { id?: unknown; service?: unknown } | undefined;
 }
 
 async function assertCloudflareZone(env: ReturnType<typeof getProviderEnv>) {
@@ -132,6 +132,18 @@ async function hasAnyPagesCustomDomain(fqdn: string, domain: NonNullable<Awaited
   return Boolean(await findPagesCustomDomainId(fqdn, domain, env));
 }
 
+/** 所有の記録がないときに使う。このドメインの DNS か、公開先の割り当てが残っているか。 */
+async function hasExternalSetting(domain: NonNullable<Awaited<ReturnType<typeof findManagedDomain>>>, env: ReturnType<typeof getProviderEnv>) {
+  await assertCloudflareZone(env);
+  const isAssigned = {
+    vercel: async () => !(await isVercelDomainMissing(domain, env)),
+    cloudflare_pages: () => hasAnyPagesCustomDomain(domain.fqdn, domain, env),
+    cloudflare_workers: async () => Boolean(await findWorkersDomain(domain.fqdn, env)),
+  }[domain.provider];
+  const [hasDns, assigned] = await Promise.all([hasCloudflareDnsRecord(domain.fqdn, env), isAssigned()]);
+  return hasDns || assigned;
+}
+
 export async function POST(request: Request) {
   const cronSecret = process.env.CRON_SECRET;
   const cronAuthorized = Boolean(cronSecret) && request.headers.get("authorization") === `Bearer ${cronSecret}`;
@@ -159,84 +171,89 @@ export async function POST(request: Request) {
 
 /** 削除の権利を取ってから呼ぶ。domain.status は、権利を取る前の状態。 */
 async function deleteDomain(domain: NonNullable<Awaited<ReturnType<typeof findManagedDomain>>>, requestedBy: "admin" | "expiry_cron") {
+  // 下書きは外部に何も作っていないので、記録だけを消す。
+  if (domain.status === "Draft") {
+    await markDomainDeleted(domain.id, requestedBy);
+    return Response.json({ ok: true });
+  }
+
   const resources = await listOwnedManagedResources(domain.id);
   const customDomain = resources.find((resource) => resource.resourceType === "custom_domain" && resource.ownershipFingerprint === `${domain.id}:${resource.externalId}`);
   const dnsRecord = resources.find((resource) => resource.resourceType === "dns_record" && resource.provider === "cloudflare" && resource.ownershipFingerprint === `${domain.id}:${resource.externalId}`);
   if (domain.status === "Failed" && resources.length === 0) {
-    if (domain.provider !== "cloudflare_pages") return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
     try {
-      const env = getProviderEnv();
-      const [hasDns, hasPagesDomain] = await Promise.all([hasCloudflareDnsRecord(domain.fqdn, env), hasAnyPagesCustomDomain(domain.fqdn, domain, env)]);
-      if (hasDns || hasPagesDomain) return Response.json({ error: "外部設定が残っているため、安全のため削除を停止しました。" }, { status: 409 });
+      if (await hasExternalSetting(domain, getProviderEnv())) return Response.json({ error: "外部設定が残っているため、安全のため削除を停止しました。" }, { status: 409 });
       await markDomainDeleted(domain.id, requestedBy);
       return Response.json({ ok: true });
-    } catch {
+    } catch (error) {
+      console.error("domain_delete_check_failed", domain.fqdn, error instanceof Error ? error.message : error);
       return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
     }
   }
-  if (domain.provider === "vercel" && !customDomain && !dnsRecord) return Response.json({ error: "このドメインの所有情報が不足しているため、安全のため削除を停止しました。" }, { status: 409 });
-  if (domain.provider !== "vercel" && !customDomain && domain.status !== "Draft" && !dnsRecord) return Response.json({ error: "このドメインの所有情報が確認できないため、安全のため削除を停止しました。" }, { status: 409 });
-  if (domain.provider === "cloudflare_pages" && domain.status !== "Draft" && !customDomain && !dnsRecord) return Response.json({ error: "外部設定の所有情報が確認できないため、安全のため削除を停止しました。" }, { status: 409 });
+  if (!customDomain && !dnsRecord) return Response.json({ error: "このドメインの所有情報が確認できないため、安全のため削除を停止しました。" }, { status: 409 });
 
   try {
     const env = getProviderEnv();
-    if (domain.status !== "Draft" && (domain.provider !== "vercel" || dnsRecord)) await assertCloudflareZone(env);
-    if (domain.status !== "Draft") {
-      if (domain.provider === "vercel") {
-        const dnsOwnership = dnsRecord && await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, isVercelTarget, env);
-        if (dnsOwnership === false) return Response.json({ error: "DNS設定が変更されているため、安全のため削除を停止しました。" }, { status: 409 });
-        if (dnsOwnership === "missing" && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
-        if (customDomain) {
-          const response = await fetch(`https://api.vercel.com/v9/projects/${encodeURIComponent(domain.providerTargetId)}/domains/${encodeURIComponent(domain.fqdn)}?teamId=${encodeURIComponent(env.VERCEL_TEAM_ID)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.VERCEL_TOKEN}` } });
-          if (!response.ok) {
-            if (response.status !== 404 || !(await isVercelDomainMissing(domain, env))) throw new Error("vercel_delete_failed");
-          }
-          await markManagedResourceDeleted(customDomain.id);
+    if (domain.provider !== "vercel" || dnsRecord) await assertCloudflareZone(env);
+    if (domain.provider === "vercel") {
+      const dnsOwnership = dnsRecord && await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, isVercelTarget, env);
+      if (dnsOwnership === false) return Response.json({ error: "DNS設定が変更されているため、安全のため削除を停止しました。" }, { status: 409 });
+      if (dnsOwnership === "missing" && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
+      if (customDomain) {
+        const response = await fetch(`https://api.vercel.com/v9/projects/${encodeURIComponent(domain.providerTargetId)}/domains/${encodeURIComponent(domain.fqdn)}?teamId=${encodeURIComponent(env.VERCEL_TEAM_ID)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.VERCEL_TOKEN}` } });
+        if (!response.ok) {
+          if (response.status !== 404 || !(await isVercelDomainMissing(domain, env))) throw new Error("vercel_delete_failed");
         }
-        if (dnsRecord) {
-          const dnsDeleted = await deleteCloudflareDnsRecord(dnsRecord.externalId, env);
-          if (!dnsDeleted && await hasCloudflareDnsRecord(domain.fqdn, env)) throw new Error("dns_record_replaced");
-          await markManagedResourceDeleted(dnsRecord.id);
-        }
-      } else if (domain.provider === "cloudflare_pages") {
-        const pagesSubdomain = await assertPagesProject(domain, env);
-        if (!dnsRecord) return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
-        const dnsOwnership = await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, (content) => content === normalize(pagesSubdomain), env);
-        if (dnsOwnership === false) return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
-        if (dnsOwnership === "missing" && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
-        // Pages側の削除後にCronが中断しても、次回は「すでに削除済み」と判定してDNS削除へ進める。
-        const pagesDomainId = await findPagesCustomDomainId(domain.fqdn, domain, env);
-        if (pagesDomainId && (!customDomain || pagesDomainId !== customDomain.externalId)) return Response.json({ error: "外部設定の所有情報が確認できないため、安全のため削除を停止しました。" }, { status: 409 });
-        if (pagesDomainId) {
-          // Pages APIはFQDN指定の削除のみのため、直前の保存ID照合後に実行する。
-          const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/pages/projects/${encodeURIComponent(domain.providerTargetName)}/domains/${encodeURIComponent(domain.fqdn)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
-          const body = await response.json().catch(() => ({}));
-          if (response.status !== 404 && (!response.ok || !body.success)) throw new Error("pages_delete_failed");
-          if (await hasAnyPagesCustomDomain(domain.fqdn, domain, env)) return Response.json({ error: "Pages側の削除を確認できないため、DNS設定の削除を停止しました。" }, { status: 409 });
-          if (customDomain) await markManagedResourceDeleted(customDomain.id);
-        } else if (customDomain) {
-          // 前回のPages削除は成功済みだが、その後のDNS処理で中断したケース。
-          await markManagedResourceDeleted(customDomain.id);
-        }
-        // CloudflareのDNS削除APIは条件付き削除に対応しないため、削除直前にも再照合する。
-        if (dnsOwnership === true) {
-          const currentPagesSubdomain = await assertPagesProject(domain, env);
-          const currentDnsOwnership = await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, (content) => content === normalize(currentPagesSubdomain), env);
-          if (currentDnsOwnership !== true) return Response.json({ error: "DNS設定が変更されたため、安全のため削除を停止しました。" }, { status: 409 });
-          const dnsDeleted = await deleteCloudflareDnsRecord(dnsRecord.externalId, env);
-          if (!dnsDeleted && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
-        }
+        await markManagedResourceDeleted(customDomain.id);
+      }
+      if (dnsRecord) {
+        const dnsDeleted = await deleteCloudflareDnsRecord(dnsRecord.externalId, env);
+        if (!dnsDeleted && await hasCloudflareDnsRecord(domain.fqdn, env)) throw new Error("dns_record_replaced");
         await markManagedResourceDeleted(dnsRecord.id);
+      }
+    } else if (domain.provider === "cloudflare_pages") {
+      const pagesSubdomain = await assertPagesProject(domain, env);
+      if (!dnsRecord) return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
+      const dnsOwnership = await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, (content) => content === normalize(pagesSubdomain), env);
+      if (dnsOwnership === false) return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
+      if (dnsOwnership === "missing" && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
+      // Pages側の削除後にCronが中断しても、次回は「すでに削除済み」と判定してDNS削除へ進める。
+      const pagesDomainId = await findPagesCustomDomainId(domain.fqdn, domain, env);
+      if (pagesDomainId && (!customDomain || pagesDomainId !== customDomain.externalId)) return Response.json({ error: "外部設定の所有情報が確認できないため、安全のため削除を停止しました。" }, { status: 409 });
+      if (pagesDomainId) {
+        // Pages APIはFQDN指定の削除のみのため、直前の保存ID照合後に実行する。
+        const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/pages/projects/${encodeURIComponent(domain.providerTargetName)}/domains/${encodeURIComponent(domain.fqdn)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
+        const body = await response.json().catch(() => ({}));
+        if (response.status !== 404 && (!response.ok || !body.success)) throw new Error("pages_delete_failed");
+        if (await hasAnyPagesCustomDomain(domain.fqdn, domain, env)) return Response.json({ error: "Pages側の削除を確認できないため、DNS設定の削除を停止しました。" }, { status: 409 });
         if (customDomain) await markManagedResourceDeleted(customDomain.id);
-      } else if (domain.provider === "cloudflare_workers") {
-        if (customDomain) {
-          const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains/${encodeURIComponent(domain.fqdn)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
+      } else if (customDomain) {
+        // 前回のPages削除は成功済みだが、その後のDNS処理で中断したケース。
+        await markManagedResourceDeleted(customDomain.id);
+      }
+      // CloudflareのDNS削除APIは条件付き削除に対応しないため、削除直前にも再照合する。
+      if (dnsOwnership === true) {
+        const currentPagesSubdomain = await assertPagesProject(domain, env);
+        const currentDnsOwnership = await hasOwnedCloudflareDnsRecord(domain.fqdn, dnsRecord.externalId, (content) => content === normalize(currentPagesSubdomain), env);
+        if (currentDnsOwnership !== true) return Response.json({ error: "DNS設定が変更されたため、安全のため削除を停止しました。" }, { status: 409 });
+        const dnsDeleted = await deleteCloudflareDnsRecord(dnsRecord.externalId, env);
+        if (!dnsDeleted && await hasCloudflareDnsRecord(domain.fqdn, env)) return Response.json({ error: "DNS設定が置き換えられているため、安全のため削除を停止しました。" }, { status: 409 });
+      }
+      await markManagedResourceDeleted(dnsRecord.id);
+      if (customDomain) await markManagedResourceDeleted(customDomain.id);
+    } else if (domain.provider === "cloudflare_workers") {
+      if (customDomain) {
+        const attached = await findWorkersDomain(domain.fqdn, env);
+        // 割り当ては ID を保ったまま別の Worker へ移せるため、公開先の Worker も照合する。
+        if (attached && (attached.id !== customDomain.externalId || attached.service !== domain.providerTargetName)) return Response.json({ error: "公開先の割り当てが変更されているため、安全のため削除を停止しました。" }, { status: 409 });
+        if (attached) {
+          const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains/${encodeURIComponent(customDomain.externalId)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
           const body = await response.json().catch(() => ({}));
           if (response.status !== 404 && (!response.ok || !body.success)) throw new Error("workers_delete_failed");
           // 404 は「割り当てがない」とは限らないため、残っていないことを確かめてから削除済みにする。
-          if (await isWorkersDomainAttached(domain.fqdn, env)) throw new Error("workers_domain_still_attached");
-          await markManagedResourceDeleted(customDomain.id);
+          if (await findWorkersDomain(domain.fqdn, env)) throw new Error("workers_domain_still_attached");
         }
+        await markManagedResourceDeleted(customDomain.id);
       }
     }
     await markDomainDeleted(domain.id, requestedBy);
