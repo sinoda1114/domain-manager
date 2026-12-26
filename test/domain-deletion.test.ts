@@ -15,10 +15,11 @@ async function published(provider: Provider = "vercel", label = "demo") {
 }
 
 describe("手動の削除", () => {
-  it.each(["vercel", "cloudflare_pages"] as const)("%s: このツールが作った設定だけを消す", async (provider) => {
+  it.each(["vercel", "cloudflare_pages", "cloudflare_workers"] as const)("%s: このツールが作った設定だけを消す", async (provider) => {
     const other = app.providers.addDnsRecord({ name: "other.shinodev.com", content: "other.example.com" });
     app.providers.vercelDomains.add("other.shinodev.com");
     app.providers.pagesDomains.set("other.shinodev.com", "other-id");
+    app.providers.workerDomains.set("other-id", "other.shinodev.com");
     const domain = await published(provider);
 
     expect((await app.remove(domain)).status).toBe(200);
@@ -26,6 +27,7 @@ describe("手動の削除", () => {
     expect([...app.providers.dnsRecords.keys()]).toEqual([other]);
     expect([...app.providers.vercelDomains]).toEqual(["other.shinodev.com"]);
     expect([...app.providers.pagesDomains.keys()]).toEqual(["other.shinodev.com"]);
+    expect([...app.providers.workerDomains.values()]).toEqual(["other.shinodev.com"]);
   });
 
   it.each([
@@ -58,6 +60,8 @@ describe("手動の削除", () => {
 
   it("Workers の割り当てが残っているのに、削除済みにしない", async () => {
     const domain = await published("cloudflare_workers");
+    app.providers.workerDomains.clear();
+    app.providers.workerDomains.set("someone-else", domain.fqdn);
     expect((await app.remove(domain)).status).toBe(502);
     expect([...app.providers.workerDomains.values()]).toEqual([domain.fqdn]);
     expect((await app.domainRow(domain.id)).deleted).toBe(false);
@@ -72,6 +76,35 @@ describe("手動の削除", () => {
     app.providers.failures.clear();
     expect((await app.remove(domain)).status).toBe(200);
     expect(app.providers.dnsRecords.size).toBe(0);
+  });
+
+  it.each(["vercel", "cloudflare_pages", "cloudflare_workers"] as const)("%s: 反映前の下書きは、外部に触れずに消せる", async (provider) => {
+    const domain = await app.createDraft(provider);
+    app.providers.addDnsRecord({ name: domain.fqdn, content: "somewhere.example.com" });
+    expect((await app.remove(domain)).status).toBe(200);
+    expect(app.providers.writes).toEqual([]);
+    expect((await app.domainRow(domain.id)).deleted).toBe(true);
+  });
+
+  it.each(["vercel", "cloudflare_pages", "cloudflare_workers"] as const)("%s: 反映に失敗し、外部に何も残っていなければ記録を消せる", async (provider) => {
+    const domain = await app.createDraft(provider);
+    await app.setDomain(domain.id, { status: "Failed" });
+    expect((await app.remove(domain)).status).toBe(200);
+    expect(app.providers.writes).toEqual([]);
+  });
+
+  it.each([
+    ["vercel", () => app.providers.vercelDomains.add("demo.shinodev.com")],
+    ["cloudflare_pages", () => app.providers.pagesDomains.set("demo.shinodev.com", "left")],
+    ["cloudflare_workers", () => app.providers.workerDomains.set("left", "demo.shinodev.com")],
+    ["vercel", () => app.providers.addDnsRecord({ name: "demo.shinodev.com", content: "cname.vercel-dns.com" })],
+  ] as const)("%s: 反映に失敗し、外部に設定が残っていれば何も消さない", async (provider, leave) => {
+    const domain = await app.createDraft(provider);
+    await app.setDomain(domain.id, { status: "Failed" });
+    leave();
+    expect((await app.remove(domain)).status).toBe(409);
+    expect(app.providers.writes).toEqual([]);
+    expect((await app.domainRow(domain.id)).deleted).toBe(false);
   });
 
   it("確認文が違えば、何も消さない", async () => {
