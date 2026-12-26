@@ -16,6 +16,8 @@ export class FakeProviders {
   pagesDomains = new Map();
   /** @type {Map<string, string>} 割り当て ID から FQDN */
   workerDomains = new Map();
+  /** 割り当て ID ごとの公開先の Worker */
+  workerServices = new Map();
   pagesProjects = [{ id: "pages-1", name: "docs-site", subdomain: PAGES_SUBDOMAIN }];
   /** @type {string[]} 外部の状態を変える要求の記録 */
   writes = [];
@@ -98,12 +100,13 @@ export class FakeProviders {
       if (method === "PUT") {
         const id = this.#nextId("worker-domain");
         this.workerDomains.set(id, body.hostname);
+        this.workerServices.set(id, body.service);
         return cloudflareOk({ id, hostname: body.hostname });
       }
       // 実物と同じく、割り当て ID だけを受け付ける。FQDN を渡すと 404 になる
       if (method === "DELETE") return this.workerDomains.delete(decodeURIComponent(workers[1])) ? cloudflareOk(null) : cloudflareError(404, 7003);
       const hostname = url.searchParams.get("hostname");
-      return cloudflareOk([...this.workerDomains].map(([id, name]) => ({ id, hostname: name })).filter((entry) => !hostname || entry.hostname === hostname));
+      return cloudflareOk([...this.workerDomains].map(([id, name]) => ({ id, hostname: name, service: this.workerServices.get(id) })).filter((entry) => !hostname || entry.hostname === hostname));
     }
     throw new Error(`模擬していない Cloudflare の要求です: ${method} ${path}`);
   }

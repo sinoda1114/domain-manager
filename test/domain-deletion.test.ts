@@ -62,7 +62,16 @@ describe("手動の削除", () => {
     const domain = await published("cloudflare_workers");
     app.providers.workerDomains.clear();
     app.providers.workerDomains.set("someone-else", domain.fqdn);
-    expect((await app.remove(domain)).status).toBe(502);
+    expect((await app.remove(domain)).status).toBe(409);
+    expect([...app.providers.workerDomains.values()]).toEqual([domain.fqdn]);
+    expect((await app.domainRow(domain.id)).deleted).toBe(false);
+  });
+
+  it("同じ割り当てのまま別の Worker へ移したドメインは消さない", async () => {
+    const domain = await published("cloudflare_workers");
+    const [id] = app.providers.workerDomains.keys();
+    app.providers.workerServices.set(id, "another-worker");
+    expect((await app.remove(domain)).status).toBe(409);
     expect([...app.providers.workerDomains.values()]).toEqual([domain.fqdn]);
     expect((await app.domainRow(domain.id)).deleted).toBe(false);
   });

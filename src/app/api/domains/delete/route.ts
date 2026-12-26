@@ -10,14 +10,14 @@ const normalize = (value: unknown) => typeof value === "string" ? value.replace(
 // Vercel は cname.vercel-dns.com のほかに、プロジェクト専用の *.vercel-dns-017.com なども案内する。
 const isVercelTarget = (content: string) => /(?:^|\.)vercel-dns(?:-\d+)?\.com$/.test(content);
 
-async function isWorkersDomainAttached(fqdn: string, env: ReturnType<typeof getProviderEnv>) {
+async function findWorkersDomain(fqdn: string, env: ReturnType<typeof getProviderEnv>) {
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains?hostname=${encodeURIComponent(fqdn)}`, {
     headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` },
     cache: "no-store",
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.success || !Array.isArray(body.result)) throw new Error("workers_check_failed");
-  return body.result.some((entry: { hostname?: unknown }) => normalize(entry?.hostname) === normalize(fqdn));
+  return body.result.find((entry: { hostname?: unknown }) => normalize(entry?.hostname) === normalize(fqdn)) as { id?: unknown; service?: unknown } | undefined;
 }
 
 async function assertCloudflareZone(env: ReturnType<typeof getProviderEnv>) {
@@ -138,7 +138,7 @@ async function hasExternalSetting(domain: NonNullable<Awaited<ReturnType<typeof 
   const isAssigned = {
     vercel: async () => !(await isVercelDomainMissing(domain, env)),
     cloudflare_pages: () => hasAnyPagesCustomDomain(domain.fqdn, domain, env),
-    cloudflare_workers: () => isWorkersDomainAttached(domain.fqdn, env),
+    cloudflare_workers: async () => Boolean(await findWorkersDomain(domain.fqdn, env)),
   }[domain.provider];
   const [hasDns, assigned] = await Promise.all([hasCloudflareDnsRecord(domain.fqdn, env), isAssigned()]);
   return hasDns || assigned;
@@ -243,11 +243,16 @@ async function deleteDomain(domain: NonNullable<Awaited<ReturnType<typeof findMa
       if (customDomain) await markManagedResourceDeleted(customDomain.id);
     } else if (domain.provider === "cloudflare_workers") {
       if (customDomain) {
-        const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains/${encodeURIComponent(customDomain.externalId)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
-        const body = await response.json().catch(() => ({}));
-        if (response.status !== 404 && (!response.ok || !body.success)) throw new Error("workers_delete_failed");
-        // 404 は「割り当てがない」とは限らないため、残っていないことを確かめてから削除済みにする。
-        if (await isWorkersDomainAttached(domain.fqdn, env)) throw new Error("workers_domain_still_attached");
+        const attached = await findWorkersDomain(domain.fqdn, env);
+        // 割り当ては ID を保ったまま別の Worker へ移せるため、公開先の Worker も照合する。
+        if (attached && (attached.id !== customDomain.externalId || attached.service !== domain.providerTargetName)) return Response.json({ error: "公開先の割り当てが変更されているため、安全のため削除を停止しました。" }, { status: 409 });
+        if (attached) {
+          const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/domains/${encodeURIComponent(customDomain.externalId)}`, { method: "DELETE", headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` } });
+          const body = await response.json().catch(() => ({}));
+          if (response.status !== 404 && (!response.ok || !body.success)) throw new Error("workers_delete_failed");
+          // 404 は「割り当てがない」とは限らないため、残っていないことを確かめてから削除済みにする。
+          if (await findWorkersDomain(domain.fqdn, env)) throw new Error("workers_domain_still_attached");
+        }
         await markManagedResourceDeleted(customDomain.id);
       }
     }
