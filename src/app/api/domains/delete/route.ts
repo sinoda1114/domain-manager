@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { findManagedDomain, listOwnedManagedResources, markDomainDeleted, markDomainDeletionFailed, markManagedResourceDeleted } from "@/infrastructure/db/domain-repository";
+import { claimDomainDeletion, findManagedDomain, listOwnedManagedResources, markDomainDeleted, markDomainDeletionFailed, markManagedResourceDeleted, releaseDomainDeletion } from "@/infrastructure/db/domain-repository";
 import { rejectUnlessAdmin } from "@/lib/auth";
 import { getProviderEnv, getServerEnv } from "@/lib/env";
 
@@ -146,8 +146,19 @@ export async function POST(request: Request) {
   if (parsed.data.confirmation !== `${domain.fqdn}を削除`) return Response.json({ error: "確認文が一致しません。表示された文字列をそのまま入力してください。" }, { status: 400 });
   if (cronAuthorized && (domain.status !== "Deleting" || !domain.deleteAt || Date.parse(domain.deleteAt) > Date.now())) return Response.json({ error: "自動削除の期限を確認できないため、処理を停止しました。" }, { status: 409 });
   if (domain.status === "Executing") return Response.json({ error: "反映処理中のため、今は削除できません。" }, { status: 409 });
-  if (domain.status === "Deleting" && !cronAuthorized) return Response.json({ error: "自動削除処理中のため、しばらく待ってください。" }, { status: 409 });
+  if (!cronAuthorized && !(await claimDomainDeletion(domain.id, domain.status))) return Response.json({ error: "別の処理が進んでいるため、今は削除できません。10 分ほど待ってから、画面を更新して再試行してください。" }, { status: 409 });
 
+  let response: Response | undefined;
+  try {
+    response = await deleteDomain(domain, cronAuthorized ? "expiry_cron" : "admin");
+    return response;
+  } finally {
+    if (!response?.ok) await (cronAuthorized ? markDomainDeletionFailed(domain.id) : releaseDomainDeletion(domain.id, domain.status));
+  }
+}
+
+/** 削除の権利を取ってから呼ぶ。domain.status は、権利を取る前の状態。 */
+async function deleteDomain(domain: NonNullable<Awaited<ReturnType<typeof findManagedDomain>>>, requestedBy: "admin" | "expiry_cron") {
   const resources = await listOwnedManagedResources(domain.id);
   const customDomain = resources.find((resource) => resource.resourceType === "custom_domain" && resource.ownershipFingerprint === `${domain.id}:${resource.externalId}`);
   const dnsRecord = resources.find((resource) => resource.resourceType === "dns_record" && resource.provider === "cloudflare" && resource.ownershipFingerprint === `${domain.id}:${resource.externalId}`);
@@ -157,7 +168,7 @@ export async function POST(request: Request) {
       const env = getProviderEnv();
       const [hasDns, hasPagesDomain] = await Promise.all([hasCloudflareDnsRecord(domain.fqdn, env), hasAnyPagesCustomDomain(domain.fqdn, domain, env)]);
       if (hasDns || hasPagesDomain) return Response.json({ error: "外部設定が残っているため、安全のため削除を停止しました。" }, { status: 409 });
-      await markDomainDeleted(domain.id, cronAuthorized ? "expiry_cron" : "admin");
+      await markDomainDeleted(domain.id, requestedBy);
       return Response.json({ ok: true });
     } catch {
       return Response.json({ error: "外部設定の状態を確認できないため、安全のため削除を停止しました。" }, { status: 409 });
@@ -228,11 +239,10 @@ export async function POST(request: Request) {
         }
       }
     }
-    await markDomainDeleted(domain.id, cronAuthorized ? "expiry_cron" : "admin");
+    await markDomainDeleted(domain.id, requestedBy);
     return Response.json({ ok: true });
   } catch (error) {
     console.error("domain_delete_failed", domain.fqdn, error instanceof Error ? error.message : error);
-    if (cronAuthorized) await markDomainDeletionFailed(domain.id);
     return Response.json({ error: "外部サービスの削除を完了できませんでした。ドメインは一覧に残しています。再試行してください。" }, { status: 502 });
   }
 }

@@ -97,6 +97,29 @@ export async function claimDomainExpiration(domainId: string): Promise<boolean> 
   return result.rowsAffected === 1;
 }
 
+/**
+ * 手動の削除を始める権利を取る。読んだときの状態から変わっていたら取れない。
+ * 同じドメインの削除が二重に進むと、遅れた側が再登録した後の公開先を消すため、1 つだけに絞る。
+ * 途中で止まった削除は、自動削除と同じく 10 分たてば取り直せる。
+ */
+export async function claimDomainDeletion(domainId: string, status: string): Promise<boolean> {
+  const result = await getDatabaseClient().execute({
+    sql: `UPDATE domains SET status = 'Deleting', updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND deleted_at IS NULL AND status = ? AND status <> 'Executing'
+            AND (status <> 'Deleting' OR datetime(updated_at) <= datetime('now', '-10 minutes'))`,
+    args: [domainId, status],
+  });
+  return result.rowsAffected === 1;
+}
+
+/** 手動の削除をやめ、始める前の状態に戻す。 */
+export async function releaseDomainDeletion(domainId: string, status: string): Promise<void> {
+  await getDatabaseClient().execute({
+    sql: "UPDATE domains SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Deleting' AND deleted_at IS NULL",
+    args: [status === "Deleting" ? "Deletion Failed" : status, domainId],
+  });
+}
+
 export async function markDomainDeletionFailed(domainId: string): Promise<void> {
   await getDatabaseClient().execute({ sql: "UPDATE domains SET status = 'Deletion Failed', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Deleting' AND deleted_at IS NULL", args: [domainId] });
 }
@@ -123,8 +146,8 @@ export async function markManagedResourceDeleted(resourceId: string): Promise<vo
 export async function reserveExecution(domainId: string, operationId: string): Promise<boolean> {
   const client = getDatabaseClient();
   const results = await client.batch([
-    { sql: "UPDATE domains SET status = 'Executing', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Draft'", args: [domainId] },
-    { sql: "INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by) SELECT ?, id, fqdn, 'create', 'running', ?, 'admin' FROM domains WHERE id = ? AND status = 'Executing'", args: [operationId, operationId, domainId] },
+    { sql: "UPDATE domains SET status = 'Executing', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Draft' AND deleted_at IS NULL", args: [domainId] },
+    { sql: "INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by) SELECT ?, id, fqdn, 'create', 'running', ?, 'admin' FROM domains WHERE id = ? AND status = 'Executing' AND deleted_at IS NULL AND changes() = 1", args: [operationId, operationId, domainId] },
     { sql: "INSERT INTO operation_steps (id, operation_id, sequence, name, status, started_at) SELECT ?, ?, 1, 'provider_create', 'running', CURRENT_TIMESTAMP FROM operations WHERE id = ?", args: [randomUUID(), operationId, operationId] },
   ], "write");
   return results[0]?.rowsAffected === 1 && results[1]?.rowsAffected === 1 && results[2]?.rowsAffected === 1;
@@ -175,9 +198,9 @@ export async function markDomainDeleted(domainId: string, requestedBy = "admin")
   const domain = await findManagedDomain(domainId);
   if (!domain) throw new Error("domain_not_found");
   const operationId = randomUUID();
-  // 下書きの削除と反映の開始が重なったときに、反映中の行を消して外部設定だけが残るのを防ぐ。
+  // 削除の権利を取った行だけを消す。反映などが始まっていれば、外部設定だけが残らないように止める。
   const [removed] = await client.batch([
-    { sql: "UPDATE domains SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND status <> 'Executing'", args: [domainId] },
+    { sql: "UPDATE domains SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND status = 'Deleting'", args: [domainId] },
     { sql: "UPDATE managed_resources SET deleted_at = CURRENT_TIMESTAMP WHERE domain_id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM domains WHERE id = ? AND deleted_at IS NOT NULL)", args: [domainId, domainId] },
     { sql: "INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by, finished_at) SELECT ?, id, fqdn, 'delete', 'completed', ?, ?, CURRENT_TIMESTAMP FROM domains WHERE id = ? AND deleted_at IS NOT NULL", args: [operationId, randomUUID(), requestedBy, domainId] },
   ], "write");

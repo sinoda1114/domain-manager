@@ -21,6 +21,14 @@ describe("サブドメインの反映", () => {
     expect((await app.domainRow(domain.id)).status).toBe("Draft");
   });
 
+  it("事前確認の間に削除された下書きは、反映しない", async () => {
+    const domain = await app.createDraft("cloudflare_pages");
+    const { reserveExecution } = await import("@/infrastructure/db/domain-repository");
+    expect((await app.remove(domain)).status).toBe(200);
+    expect(await reserveExecution(domain.id, crypto.randomUUID())).toBe(false);
+    expect((await app.db.execute("SELECT 1 FROM operations WHERE status = 'running'")).rows).toEqual([]);
+  });
+
   it("公開先への登録に失敗したら、作った DNS を取り消す", async () => {
     app.providers.failures.add("POST api.vercel.com");
     const domain = await app.createDraft();

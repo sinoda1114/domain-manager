@@ -21,6 +21,8 @@ export class FakeProviders {
   writes = [];
   /** @type {Set<string>} ここに入れた「メソッド パスの先頭」は 500 で失敗する */
   failures = new Set();
+  /** @type {(() => Promise<void>) | undefined} 外部の状態を変える前に待たせる */
+  beforeWrite;
   #sequence = 0;
 
   #nextId(prefix) {
@@ -39,7 +41,10 @@ export class FakeProviders {
     const method = init.method ?? "GET";
     const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
     const target = `${method} ${url.hostname}${url.pathname}`;
-    if (method !== "GET") this.writes.push(target);
+    if (method !== "GET") {
+      await this.beforeWrite?.();
+      this.writes.push(target);
+    }
     for (const failure of this.failures) if (target.startsWith(failure)) return json(500, { success: false });
 
     if (url.hostname === "api.cloudflare.com") return this.#cloudflare(method, url, body);

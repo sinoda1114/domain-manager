@@ -80,6 +80,40 @@ describe("手動の削除", () => {
     expect(app.providers.writes).toEqual([]);
   });
 
+  it("削除が二重に進んでも、再登録した後の公開先を消さない", async () => {
+    const domain = await published();
+    let finishFirst = () => {};
+    let reached = () => {};
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    app.providers.beforeWrite = () => new Promise<void>((resolve) => { finishFirst = resolve; reached(); });
+    const first = app.remove(domain);
+    await waiting;
+    app.providers.beforeWrite = undefined;
+
+    expect((await app.remove(domain)).status).toBe(409);
+    expect(await app.createDraft()).toBeUndefined();
+    finishFirst();
+    expect((await first).status).toBe(200);
+    const again = await app.createDraft();
+    expect((await app.execute(again)).status).toBe(200);
+    expect([...app.providers.vercelDomains]).toEqual([again.fqdn]);
+  });
+
+  it("途中で止まった削除は、10 分たてばやり直せる", async () => {
+    const domain = await published();
+    await app.setDomain(domain.id, { status: "Deleting" });
+    expect((await app.remove(domain)).status).toBe(409);
+    await app.db.execute("UPDATE domains SET updated_at = datetime('now', '-11 minutes')");
+    expect((await app.remove(domain)).status).toBe(200);
+  });
+
+  it("削除できなかったら、元の状態に戻す", async () => {
+    const domain = await published();
+    app.providers.failures.add("DELETE api.vercel.com");
+    expect((await app.remove(domain)).status).toBe(502);
+    expect((await app.domainRow(domain.id)).status).toBe("DNS Pending");
+  });
+
   it("反映中になったドメインを、削除済みにしない", async () => {
     const domain = await app.createDraft("cloudflare_pages");
     const { markDomainDeleted } = await import("@/infrastructure/db/domain-repository");
