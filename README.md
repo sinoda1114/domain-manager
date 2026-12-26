@@ -29,6 +29,8 @@
    pnpm install
    pnpm lint
    pnpm typecheck
+   pnpm test
+   pnpm test:e2e
    ```
 
 5. スキーマ変更がある場合は、デプロイ前にマイグレーションを実行します。
@@ -57,7 +59,7 @@ VercelのGit自動デプロイはPreviewを含めて停止しています。新�
 
 ### プロバイダー連携の設定手順
 
-以下は一度だけ行います。トークンの値はこのチャットに貼り付けないでください。
+以下は一度だけ行います。トークンの値はチャットやリポジトリに貼り付けないでください。
 
 1. [Cloudflare Dashboard](https://dash.cloudflare.com/) を開き、`shinodev.com` を選択します。Overview画面に表示される **Zone ID** をコピーします。
 2. [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens) を開き、**Create Token** → **Create Custom Token** を選びます。名前は `domain-manager` にします。
@@ -76,9 +78,8 @@ VercelのGit自動デプロイはPreviewを含めて停止しています。新�
    | `CLOUDFLARE_API_TOKEN` | 手順4で作成したCloudflareトークン |
    | `VERCEL_TOKEN` | 手順5で作成したVercelトークン |
 
-7. 3つすべての値を登録できたら、このチャットでは値を送らずに「設定した」とだけ連絡します。
-
 トークン、Cookie、パスワード、Turso接続情報はクライアントや監査ログへ出力しません。
-# CI/CD
 
-GitHub Actions がPRで Vercel Preview を作成し、`main` へのpushで Production をデプロイします。GitHub Secrets に `VERCEL_TOKEN`、`VERCEL_ORG_ID`、`VERCEL_PROJECT_ID` を設定してください。値は `.vercel/project.json` とVercelトークンから取得します。
+## CI/CD
+
+GitHub Actions がPRで型検査・lint・テスト・ビルドを行い、`main` へのpushで Production をデプロイします。PRのPreviewは作りません。GitHub Secrets に `VERCEL_TOKEN`、`VERCEL_ORG_ID`、`VERCEL_PROJECT_ID` を設定してください。値は `.vercel/project.json` とVercelトークンから取得します。

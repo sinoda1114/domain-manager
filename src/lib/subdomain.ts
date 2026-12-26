@@ -1,12 +1,6 @@
 import { z } from "zod";
 
-const reservedLabels = new Set([
-  "www", "api", "admin", "domains", "mail", "smtp", "imap", "pop", "ftp",
-  "cdn", "static", "assets", "status", "support", "help", "docs", "dev", "test",
-  "staging", "_acme-challenge",
-]);
-
-const labelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+import { labelPattern, reservedLabels } from "@/lib/subdomain-rules";
 
 export const providerSchema = z.enum(["vercel", "cloudflare_pages", "cloudflare_workers"]);
 

@@ -46,6 +46,8 @@ export function DomainVerificationProgress({ domainId, status }: { domainId: str
           });
           const body = await response.json().catch(() => ({})) as { status?: string };
           if (response.ok && body.status && body.status !== status) router.refresh();
+        } catch {
+          // 通信できなかったときは、次の自動確認でやり直す。
         } finally {
           if (!stopped) setChecking(false);
           schedule();

@@ -68,3 +68,13 @@ test("過去の時刻を選ぶと、理由を出して設定できなくする",
   await expect(picker(page).getByRole("button", { name: "この日時に設定" })).toBeDisabled();
   await expect(picker(page)).toHaveAttribute("data-placement", "up");
 });
+
+test("時刻を選ばずに設定しても、表示されていた時刻になる", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2030-05-31T23:07:00+09:00"));
+  await signIn(page);
+  await page.locator("#delete-at").click();
+  await expect(picker(page).getByLabel("時刻")).toHaveValue("00:15");
+  await expect(picker(page).getByText("2030年6月")).toBeVisible();
+  await picker(page).getByRole("button", { name: "この日時に設定" }).click();
+  await expect(page.locator("#delete-at")).toContainText("2030年6月1日(土) 00:15");
+});

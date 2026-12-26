@@ -10,6 +10,7 @@ import { ExecuteDomainButton } from "@/components/execute-domain-button";
 import { RefreshDomainButton } from "@/components/refresh-domain-button";
 import type { ManagedDomain } from "@/infrastructure/db/domain-repository";
 import type { ProviderTarget } from "@/infrastructure/providers/targets";
+import { formatJst } from "@/lib/jst";
 
 const statusClass: Record<string, string> = { Active: "status-active", "SSL Pending": "status-pending", "DNS Pending": "status-pending", Draft: "status-draft", Executing: "status-progress", Deleting: "status-progress", Failed: "status-failed", "Deletion Failed": "status-failed" };
 const statusLabel: Record<string, string> = { Active: "公開中", "SSL Pending": "反映確認中（SSL）", "DNS Pending": "反映確認中（DNS）", Draft: "準備中", Executing: "反映中", Deleting: "削除中", Failed: "反映失敗", "Deletion Failed": "削除失敗" };
@@ -42,7 +43,7 @@ export function DomainManagementList({ domains, targets, serviceHostname, servic
         <div className="record-action"><span className="system-managed-label">システム管理</span></div>
       </div>
       {filteredDomains.map((domain) => <div className="record" role="row" key={domain.id}>
-        <div className="domain-cell"><a href={`https://${domain.fqdn}`} target="_blank" rel="noreferrer" className="domain-link"><strong>{domain.fqdn}</strong><i className="external-mark" aria-hidden="true">↗</i></a><small>{domain.lastCheckedAt ? `最終確認 ${domain.lastCheckedAt}` : "未確認"}</small><DomainScheduleEditor domainId={domain.id} deleteAt={domain.deleteAt} disabled={["Executing", "Deleting"].includes(domain.status)} /></div>
+        <div className="domain-cell"><a href={`https://${domain.fqdn}`} target="_blank" rel="noreferrer" className="domain-link"><strong>{domain.fqdn}</strong><i className="external-mark" aria-hidden="true">↗</i></a><small>{domain.lastCheckedAt ? `最終確認 ${formatJst(domain.lastCheckedAt)}` : "未確認"}</small><DomainScheduleEditor domainId={domain.id} deleteAt={domain.deleteAt} disabled={["Executing", "Deleting"].includes(domain.status)} /></div>
         <div className="service-name-cell"><DomainNameEditor domainId={domain.id} displayName={domain.displayName} disabled={["Executing", "Deleting"].includes(domain.status)} /></div>
         <div className="target-cell"><span>{providerName[domain.provider]}</span><small>{domain.providerTargetName}</small>{sourceUrlFor(domain) && <a className="source-link" href={sourceUrlFor(domain)} target="_blank" rel="noreferrer">実体URL ↗</a>}</div>
         {domain.status === "DNS Pending" || domain.status === "SSL Pending" ? <DomainVerificationProgress domainId={domain.id} status={domain.status} /> : <span className={`status ${statusClass[domain.status] ?? "status-progress"}`}>{statusLabel[domain.status] ?? domain.status}</span>}

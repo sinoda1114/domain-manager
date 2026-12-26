@@ -59,11 +59,7 @@ async function verifyHttps(hostname: string, address: string) {
 }
 
 export async function verifyPublicDomain(hostname: string): Promise<DomainVerificationStatus> {
-  try {
-    const address = await resolvePublicAddress(hostname);
-    await verifyHttps(hostname, address);
-    return "Active";
-  } catch {
-    try { await resolvePublicAddress(hostname); return "SSL Pending"; } catch { return "DNS Pending"; }
-  }
+  let address: string;
+  try { address = await resolvePublicAddress(hostname); } catch { return "DNS Pending"; }
+  try { await verifyHttps(hostname, address); return "Active"; } catch { return "SSL Pending"; }
 }
