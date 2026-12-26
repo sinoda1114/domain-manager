@@ -3,10 +3,13 @@ name: Deploy
 on:
   push:
     branches: [main]
+    # 画面にも処理にも影響しない変更では、Vercel の 1 日のデプロイ回数を使わない
+    paths-ignore: ['**/*.md', '.github/ISSUE_TEMPLATE/**', '.github/dependabot.yml', '.github/workflows/ci.yml', '.github/workflows/pr-triage.yml', 'e2e/**', 'test/**']
 
 concurrency:
   group: deploy-${{ github.ref }}
-  cancel-in-progress: true
+  # マイグレーションの途中で止めないよう、先のデプロイが終わるのを待つ
+  cancel-in-progress: false
 
 permissions:
   contents: read

@@ -17,7 +17,7 @@ ShinoDev Domain Manager（`domains.shinodev.com`）の AI 向けプロジェク�
 |---|---|
 | リポ実体 dir（統合＋デプロイ専用・ここで機能開発しない） | `~/dev/domain-manager` |
 | GitHub | `sinoda1114/domain-manager` |
-| デプロイ基盤 | Vercel（git 駆動・feature push = Preview / main マージ = Production） |
+| デプロイ基盤 | Vercel（main マージで GitHub Actions がマイグレーションの後に Production へデプロイ。Preview は作らない。文書やテストだけの変更ではデプロイしない） |
 | 本番 URL | https://domains.shinodev.com |
 | 独自ドメイン | domains.shinodev.com |
 | 絶対 URL の env | `NEXT_PUBLIC_SITE_URL`（=`https://domains.shinodev.com`・ハードコード禁止） |

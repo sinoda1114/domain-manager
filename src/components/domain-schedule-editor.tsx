@@ -4,12 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { SchedulePicker } from "@/components/schedule-picker";
-
-function toJstIso(value: string | null) {
-  if (!value) return null;
-  const [date, time] = value.split("T");
-  return new Date(`${date}T${time}:00+09:00`).toISOString();
-}
+import { toJstIso } from "@/lib/jst";
 
 export function DomainScheduleEditor({ domainId, deleteAt, disabled = false }: { domainId: string; deleteAt: string | null; disabled?: boolean }) {
   const router = useRouter();

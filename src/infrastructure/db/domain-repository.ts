@@ -207,7 +207,7 @@ export async function markDomainDeleted(domainId: string, requestedBy = "admin")
   if (removed?.rowsAffected !== 1) throw new Error("domain_busy");
 }
 
-export async function listOperations() { const result = await getDatabaseClient().execute("SELECT fqdn, type, status, requested_by, started_at, finished_at FROM operations ORDER BY started_at DESC LIMIT 20"); return result.rows.map((row) => ({ fqdn: String(row.fqdn), type: String(row.type), status: String(row.status), requestedBy: String(row.requested_by), startedAt: String(row.started_at), finishedAt: row.finished_at ? String(row.finished_at) : null })); }
+export async function listOperations() { const result = await getDatabaseClient().execute("SELECT id, fqdn, type, status, requested_by, started_at, finished_at FROM operations ORDER BY started_at DESC, rowid DESC LIMIT 20"); return result.rows.map((row) => ({ id: String(row.id), fqdn: String(row.fqdn), type: String(row.type), status: String(row.status), requestedBy: String(row.requested_by), startedAt: String(row.started_at), finishedAt: row.finished_at ? String(row.finished_at) : null })); }
 
 /**
  * 外部プロバイダーを変更しない安全な下書き作成。実際の登録はPlan検証後のユースケースでのみ行う。

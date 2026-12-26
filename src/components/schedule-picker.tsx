@@ -36,6 +36,16 @@ function readWallNow() {
   return parseWall(toWallValue(new Date()));
 }
 
+/** 選択肢は 15 分刻みなので、初期値もそこに合わせる。ずれると、表示と違う時刻が設定される。 */
+function defaultSchedule() {
+  const draft = parseWall(toWallValue(new Date(Date.now() + 60 * 60 * 1000)));
+  draft.setUTCMinutes(Math.ceil(draft.getUTCMinutes() / 15) * 15);
+  return draft;
+}
+function initialDraft(value: string | null) { return value ? parseWall(localDateTimeValue(value)) : defaultSchedule(); }
+function monthOf(date: Date) { return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)); }
+const quarterHours = Array.from({ length: 96 }, (_, index) => `${pad(Math.floor(index / 4))}:${pad((index % 4) * 15)}`);
+
 function isFutureSchedule(draft: Date, now: Date) {
   return draft.getTime() > now.getTime();
 }
@@ -77,8 +87,8 @@ export function localDateTimeValue(value: string | null) {
 
 export function SchedulePicker({ value, onChange, disabled = false, compact = false, id }: { value: string | null; onChange: (value: string | null) => void; disabled?: boolean; compact?: boolean; id?: string }) {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(() => value ? parseWall(localDateTimeValue(value)) : parseWall(toWallValue(new Date(Date.now() + 60 * 60 * 1000))));
-  const [month, setMonth] = useState(() => { const date = value ? parseWall(localDateTimeValue(value)) : parseWall(toWallValue(new Date())); return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)); });
+  const [draft, setDraft] = useState(() => initialDraft(value));
+  const [month, setMonth] = useState(() => monthOf(initialDraft(value)));
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -88,6 +98,7 @@ export function SchedulePicker({ value, onChange, disabled = false, compact = fa
   const [now, setNow] = useState(() => readWallNow());
   const selectedValue = value ? localDateTimeValue(value) : "";
   const canApply = isFutureSchedule(draft, now);
+  const draftTime = `${pad(draft.getUTCHours())}:${pad(draft.getUTCMinutes())}`;
 
   useEffect(() => {
     if (!open) return;
@@ -140,14 +151,14 @@ export function SchedulePicker({ value, onChange, disabled = false, compact = fa
   const clear = () => { onChange(null); setOpen(false); };
 
   return <div className={`schedule-picker${compact ? " schedule-picker-compact" : ""}`} ref={rootRef}>
-    <button ref={triggerRef} id={triggerId} type="button" className={`schedule-trigger${value ? " has-value" : ""}`} onClick={() => { if (!disabled) { setNow(readWallNow()); setDraft(value ? parseWall(localDateTimeValue(value)) : parseWall(toWallValue(new Date(Date.now() + 60 * 60 * 1000)))); setOpen((current) => !current); } }} disabled={disabled} aria-haspopup="dialog" aria-expanded={open}>
+    <button ref={triggerRef} id={triggerId} type="button" className={`schedule-trigger${value ? " has-value" : ""}`} onClick={() => { if (!disabled) { const nextDraft = initialDraft(value); setNow(readWallNow()); setDraft(nextDraft); setMonth(monthOf(nextDraft)); setOpen((current) => !current); } }} disabled={disabled} aria-haspopup="dialog" aria-expanded={open}>
       <span className="calendar-glyph" aria-hidden="true">▣</span><span>{displayValue(value)}</span><span className="schedule-chevron" aria-hidden="true">⌄</span>
     </button>
     {open && <div ref={popoverRef} className="schedule-popover" role="dialog" aria-label="自動削除日時を指定">
       <div className="schedule-popover-head"><button type="button" onClick={() => setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - 1, 1)))} aria-label="前の月">‹</button><strong>{new Intl.DateTimeFormat("ja-JP", { timeZone: "UTC", year: "numeric", month: "long" }).format(month)}</strong><button type="button" onClick={() => setMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1)))} aria-label="次の月">›</button></div>
       <div className="schedule-weekdays">{weekdays.map((day) => <span key={day}>{day}</span>)}</div>
       <div className="schedule-calendar">{calendarDays.map((date) => { const outside = date.getUTCMonth() !== month.getUTCMonth(); const past = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23, 59)).getTime() < now.getTime(); return <button type="button" key={date.toISOString()} className={`${outside ? "outside " : ""}${sameDay(date, draft) ? "selected " : ""}${sameDay(date, now) ? "today" : ""}`} onClick={() => !past && selectDate(date)} disabled={past}>{date.getUTCDate()}</button>; })}</div>
-      <div className="schedule-time"><label htmlFor={inputId}>時刻</label><select id={inputId} value={`${pad(draft.getUTCHours())}:${pad(Math.floor(draft.getUTCMinutes() / 15) * 15)}`} onChange={(event) => { const [hours, minutes] = event.target.value.split(":").map(Number); const next = new Date(draft); next.setUTCHours(hours, minutes, 0, 0); setDraft(next); }}>{Array.from({ length: 96 }, (_, index) => { const hours = Math.floor(index / 4); const minutes = (index % 4) * 15; const label = `${pad(hours)}:${pad(minutes)}`; return <option key={label} value={label}>{label}</option>; })}</select><span>日本時間</span></div>
+      <div className="schedule-time"><label htmlFor={inputId}>時刻</label><select id={inputId} value={draftTime} onChange={(event) => { const [hours, minutes] = event.target.value.split(":").map(Number); const next = new Date(draft); next.setUTCHours(hours, minutes, 0, 0); setDraft(next); }}>{(quarterHours.includes(draftTime) ? quarterHours : [...quarterHours, draftTime].sort()).map((time) => <option key={time} value={time}>{time}</option>)}</select><span>日本時間</span></div>
       <div className="schedule-popover-actions"><button type="button" className="schedule-clear" onClick={clear} disabled={!value}>解除</button><button type="button" className="schedule-apply" onClick={apply} disabled={!canApply} aria-describedby={canApply ? undefined : pastMessageId}>この日時に設定</button></div>
       {!canApply && <small id={pastMessageId} className="schedule-error" role="alert">{PAST_SCHEDULE_MESSAGE}</small>}
       {selectedValue && <small className="schedule-selected-note">現在の設定：{displayValue(value)}</small>}

@@ -6,8 +6,9 @@ import { useRouter } from "next/navigation";
 
 import type { ProviderTarget } from "@/infrastructure/providers/targets";
 import { SchedulePicker } from "@/components/schedule-picker";
+import { formatJst, toJstIso } from "@/lib/jst";
+import { labelPattern, reservedLabels } from "@/lib/subdomain-rules";
 
-const reserved = new Set(["www", "api", "admin", "domains", "mail", "smtp", "imap", "pop", "ftp", "cdn", "static", "assets", "status", "support", "help", "docs", "dev", "test", "staging", "_acme-challenge"]);
 const providerLabels = { vercel: "Vercel", cloudflare_pages: "Cloudflare Pages", cloudflare_workers: "Cloudflare Workers" };
 const providers = [{ value: "vercel", label: "Vercel", icon: "https://cdn.simpleicons.org/vercel/171717" }, { value: "cloudflare_pages", label: "Pages", icon: "https://cdn.simpleicons.org/cloudflare/F38020" }, { value: "cloudflare_workers", label: "Workers", icon: "https://cdn.simpleicons.org/cloudflare/F38020" }] as const;
 const purposeOptions = [{ value: "product", label: "プロダクト", icon: "◈" }, { value: "console", label: "管理画面", icon: "⚙" }, { value: "api", label: "API", icon: "⌁" }, { value: "campaign", label: "キャンペーン", icon: "↗" }, { value: "docs", label: "ドキュメント", icon: "▤" }, { value: "internal", label: "社内ツール", icon: "⌂" }] as const;
@@ -20,23 +21,12 @@ type SuggestionGroup = { purpose: Purpose; tone: Tone; candidates: Suggestion[] 
 
 function validationMessage(label: string) {
   if (!label) return "サブドメイン名を入力してください。";
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return "英小文字・数字・ハイフンのみ、先頭と末尾のハイフンは使用できません。";
-  if (reserved.has(label)) return "この名前はシステム予約語のため使用できません。";
+  if (!labelPattern.test(label)) return "英小文字・数字・ハイフンのみ、先頭と末尾のハイフンは使用できません。";
+  if (reservedLabels.has(label)) return "この名前はシステム予約語のため使用できません。";
   return "";
 }
 
-function toJstIso(value: string) {
-  if (!value) return null;
-  const [date, time] = value.split("T");
-  if (!date || !time) return null;
-  return new Date(`${date}T${time}:00+09:00`).toISOString();
-}
-
-function formatJst(value: string) {
-  return new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
-}
-
-export function DomainRegistration({ rootDomain, targets, compact = false }: { rootDomain: string; targets: ProviderTarget[]; compact?: boolean }) {
+export function DomainRegistration({ rootDomain, targets, targetsUnavailable = false }: { rootDomain: string; targets: ProviderTarget[]; targetsUnavailable?: boolean }) {
   const router = useRouter();
   const [label, setLabel] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -109,17 +99,19 @@ export function DomainRegistration({ rootDomain, targets, compact = false }: { r
       const executeResponse = await fetch("/api/domains/execute", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ domainId: body.domain.id, confirmation: `${fqdn} を反映` }) });
       if (!executeResponse.ok) {
         if (executeResponse.status === 401) { setAuthRequired(true); throw new Error("反映には管理者ログインが必要です。"); }
-        throw new Error("反映前の確認に失敗しました。下書きは保存されています。管理中のドメインから再確認できます。");
+        const executeBody = await executeResponse.json().catch(() => ({}));
+        throw new Error(`${executeBody.error ?? "反映できませんでした。"} 一覧の「${fqdn}」で状態を確認してください。`);
       }
-      setConfirmationOpen(false); setConfirmationClosing(false); setConfirmationChecked(false); router.refresh();
-    } catch (caught) { setConfirmationError(caught instanceof Error ? caught.message : "反映を開始できませんでした。"); } finally { setSubmitting(false); }
+      setConfirmationOpen(false); setConfirmationClosing(false); setConfirmationChecked(false);
+      setLabel(""); setDisplayName(""); setDeleteAt(""); setSelectedSuggestion("");
+    } catch (caught) { setConfirmationError(caught instanceof Error ? caught.message : "反映を開始できませんでした。"); } finally { setSubmitting(false); router.refresh(); }
   };
 
-  return <section className={compact ? "panel registration registration-compact" : "panel registration"} id="register">
-    {!compact && <div className="panel-heading"><h2>サブドメインを追加</h2></div>}
-    <div className={compact ? "register-grid compact-grid" : "register-grid"}><div className="form-area">
+  return <section className="panel registration" id="register">
+    <div className="panel-heading"><h2>サブドメインを追加</h2></div>
+    <div className="register-grid"><div className="form-area">
       <div className="field"><label>配置先</label><div className="provider-options" role="radiogroup" aria-label="配置先">{providers.map((item) => <button type="button" role="radio" aria-checked={provider === item.value} className={provider === item.value ? "selected" : ""} key={item.value} onClick={() => changeProvider(item.value)}><img src={item.icon} alt="" /><span>{item.label}</span></button>)}</div></div>
-      <div className="field target-field"><label htmlFor="target">公開先プロジェクト / リポジトリ</label><div className="target-picker" onBlur={() => window.setTimeout(() => setTargetPickerOpen(false), 120)}><div className="search-field"><input id="target" type="search" role="combobox" autoComplete="off" value={targetPickerOpen ? targetQuery : target ? targetLabel(target) : ""} onFocus={() => { setTargetPickerOpen(true); setTargetQuery(""); }} onChange={(event) => { setTargetQuery(event.target.value); setTargetPickerOpen(true); }} onKeyDown={(event) => { if (event.key === "Escape") setTargetPickerOpen(false); }} placeholder="公開先を検索・選択" aria-expanded={targetPickerOpen} aria-controls="target-options" aria-autocomplete="list" disabled={availableTargets.length === 0} />{targetPickerOpen && targetQuery && <button type="button" className="search-clear" onMouseDown={(event) => event.preventDefault()} onClick={() => setTargetQuery("")} aria-label="検索語を消去">×</button>}</div>{targetPickerOpen && <div className="target-options" id="target-options" role="listbox" aria-label="公開先の候補">{availableTargets.length === 0 ? <p>利用できる公開先がありません。</p> : filteredTargets.length === 0 ? <p>一致する公開先がありません。</p> : filteredTargets.map((item) => <button type="button" role="option" aria-selected={item.id === targetId} key={item.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { setTargetId(item.id); setTargetQuery(""); setTargetPickerOpen(false); setSuggestions([]); setSelectedSuggestion(""); }}><strong>{item.name}</strong>{item.repositoryName && <small>{item.repositoryName}</small>}</button>)}</div>}</div>{target?.repositoryName && <span className="hint">リポジトリ: {target.repositoryName}</span>}</div>
+      <div className="field target-field"><label htmlFor="target">公開先プロジェクト / リポジトリ</label><div className="target-picker" onBlur={() => window.setTimeout(() => setTargetPickerOpen(false), 120)}><div className="search-field"><input id="target" type="search" role="combobox" autoComplete="off" value={targetPickerOpen ? targetQuery : target ? targetLabel(target) : ""} onFocus={() => { setTargetPickerOpen(true); setTargetQuery(""); }} onChange={(event) => { setTargetQuery(event.target.value); setTargetPickerOpen(true); }} onKeyDown={(event) => { if (event.key === "Escape") setTargetPickerOpen(false); }} placeholder="公開先を検索・選択" aria-expanded={targetPickerOpen} aria-controls="target-options" aria-autocomplete="list" disabled={availableTargets.length === 0} />{targetPickerOpen && targetQuery && <button type="button" className="search-clear" onMouseDown={(event) => event.preventDefault()} onClick={() => setTargetQuery("")} aria-label="検索語を消去">×</button>}</div>{targetPickerOpen && <div className="target-options" id="target-options" role="listbox" aria-label="公開先の候補">{availableTargets.length === 0 ? <p>利用できる公開先がありません。</p> : filteredTargets.length === 0 ? <p>一致する公開先がありません。</p> : filteredTargets.map((item) => <button type="button" role="option" aria-selected={item.id === targetId} key={item.id} onMouseDown={(event) => event.preventDefault()} onClick={() => { setTargetId(item.id); setTargetQuery(""); setTargetPickerOpen(false); setSuggestions([]); setSelectedSuggestion(""); }}><strong>{item.name}</strong>{item.repositoryName && <small>{item.repositoryName}</small>}</button>)}</div>}</div>{targetsUnavailable && <p className="validation" role="alert">公開先の一覧を取得できませんでした。時間をおいて画面を更新してください。</p>}{target?.repositoryName && <span className="hint">リポジトリ: {target.repositoryName}</span>}</div>
       <div className="field"><label htmlFor="display-name">サービス名</label><input id="display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={100} placeholder="例: 顧客向けデモサイト" aria-invalid={Boolean(displayNameError)} aria-describedby="display-name-validation" />{displayNameError && <p className="validation" id="display-name-validation" role="alert">{displayNameError}</p>}</div>
       <div className="suggestion-controls"><div className="field purpose-control"><label>用途 <small>複数選択可</small></label><div className="choice-options" role="group" aria-label="用途">{purposeOptions.map((item) => <button type="button" aria-pressed={purposes.includes(item.value)} className={purposes.includes(item.value) ? "selected" : ""} key={item.value} onClick={() => togglePurpose(item.value)}><i>{item.icon}</i><span>{item.label}</span></button>)}</div></div><div className="field tone-control"><label>スタイル <small>複数選択可</small></label><div className="choice-options tone-options" role="group" aria-label="スタイル">{toneOptions.map((item) => <button type="button" aria-pressed={tones.includes(item.value)} className={tones.includes(item.value) ? "selected" : ""} key={item.value} onClick={() => toggleTone(item.value)}><i>{item.icon}</i><span>{item.label}</span></button>)}</div></div><div className="field count-control"><label htmlFor="candidate-count">候補数</label><select id="candidate-count" value={candidateCount} onChange={(event) => setCandidateCount(Number(event.target.value))}>{Array.from({ length: 10 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count}</option>)}</select></div><button className={`suggest-button${suggesting ? " is-loading" : ""}`} type="button" disabled={!target || suggesting} onClick={suggest} aria-live="polite"><span className="suggest-spinner" aria-hidden="true" />{suggesting ? "候補を生成中…" : "候補を生成"}</button></div>
       {suggestionError && <div className="reflection-error" role="alert"><span>{suggestionError}</span>{suggestionAuthRequired && <a href="/login">管理者ログインへ</a>}</div>}
