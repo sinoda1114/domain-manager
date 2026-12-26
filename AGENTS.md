@@ -40,6 +40,9 @@ ShinoDev Domain Manager（`domains.shinodev.com`）の AI 向けプロジェク�
 - dev サーバ起動中にビルド成果物を消したり本番ビルドを実行しない（壊れる）。dev は 1 つ。
 - 実装は原則 TDD（テスト先行）で進める。テストを先に書き、失敗を確認してから最小実装、その後リファクタする。
 - AI 検証は `tsc` / `eslint` / `test` で行う（手動確認をユーザーに丸投げしない）。
+- テストは 2 種類。どちらも外部には接続しない。Cloudflare・Vercel の代わりは `test/support/fake-providers.mjs` が 1 つで受け持つ。
+  - `pnpm test`（Vitest、`test/`）: API の処理を、一時ファイルの DB と模擬の外部 API で動かす。登録・削除・自動削除を変えるときは、消してはいけないものが残ることも確かめる。
+  - `pnpm test:e2e`（Playwright、`e2e/`）: 本番ビルドを模擬の外部サービスにつないで画面から動かす。
 - ユーザー向けの主要フローには E2E テスト（Playwright 等）を用意し、マージ前に通す。単体・結合テストだけで済ませない。
 - `.env.local` は触らない・中身を出力しない（本番 env は Vercel ダッシュボードが正本）。
 - シークレット（API キー・トークン）はログ / 出力に出さない。必要なら redact する。

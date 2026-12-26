@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { failExecution, findManagedDomain, finishExecution, isOwnedManagedResource, reserveExecution, updateDomainVerification } from "@/infrastructure/db/domain-repository";
 import { listProviderTargets } from "@/infrastructure/providers/targets";
-import { isAdmin } from "@/lib/auth";
+import { rejectUnlessAdmin } from "@/lib/auth";
 import { getProviderEnv } from "@/lib/env";
 import { verifyPublicDomain } from "@/lib/domain-verification";
 
@@ -23,11 +23,12 @@ async function createCloudflareDnsRecord(fqdn: string, target: string, env: Prov
   return String(body.result.id);
 }
 
-async function deleteCloudflareDnsRecord(recordId: string, env: ProviderEnv) {
-  await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CLOUDFLARE_ZONE_ID}/dns_records/${encodeURIComponent(recordId)}`, {
+async function rollbackCloudflareDnsRecord(recordId: string, env: ProviderEnv) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CLOUDFLARE_ZONE_ID}/dns_records/${encodeURIComponent(recordId)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` },
   }).catch(() => undefined);
+  if (!response?.ok) console.error("dns_rollback_failed", recordId);
 }
 
 async function getPagesProjectSubdomain(projectName: string, env: ProviderEnv) {
@@ -56,7 +57,8 @@ async function preflight(domain: NonNullable<Awaited<ReturnType<typeof findManag
 }
 
 export async function POST(request: Request) {
-  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
+  const rejection = await rejectUnlessAdmin(request);
+  if (rejection) return rejection;
   const parsed = input.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "入力内容を確認してください。" }, { status: 400 });
 
@@ -104,12 +106,17 @@ export async function POST(request: Request) {
     }
 
     await finishExecution(domain.id, operationId, externalId, createdDnsRecordId);
-    const status = await verifyPublicDomain(domain.fqdn);
-    if (status === "Active") await updateDomainVerification(domain.id, status);
-    return Response.json({ ok: true, status });
-  } catch {
-    if (createdDnsRecordId) await deleteCloudflareDnsRecord(createdDnsRecordId, getProviderEnv());
+  } catch (error) {
+    console.error("domain_execute_failed", domain.fqdn, error instanceof Error ? error.message : error);
+    if (createdDnsRecordId) await rollbackCloudflareDnsRecord(createdDnsRecordId, getProviderEnv());
     await failExecution(domain.id, operationId);
     return Response.json({ error: "外部サービスへの反映に失敗しました。下書きは失敗状態で残っています。" }, { status: 502 });
   }
+
+  // 反映は記録まで済んでいる。ここで失敗しても公開中の DNS を巻き戻さず、画面と Cron の再確認に任せる。
+  const status = await verifyPublicDomain(domain.fqdn);
+  if (status === "Active") {
+    await updateDomainVerification(domain.id, status).catch((error) => console.error("domain_verification_save_failed", domain.fqdn, error));
+  }
+  return Response.json({ ok: true, status });
 }

@@ -97,10 +97,6 @@ export async function claimDomainExpiration(domainId: string): Promise<boolean> 
   return result.rowsAffected === 1;
 }
 
-export async function restoreDomainStatus(domainId: string, status: string): Promise<void> {
-  await getDatabaseClient().execute({ sql: "UPDATE domains SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Deleting' AND deleted_at IS NULL", args: [status, domainId] });
-}
-
 export async function markDomainDeletionFailed(domainId: string): Promise<void> {
   await getDatabaseClient().execute({ sql: "UPDATE domains SET status = 'Deletion Failed', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Deleting' AND deleted_at IS NULL", args: [domainId] });
 }
@@ -124,10 +120,6 @@ export async function markManagedResourceDeleted(resourceId: string): Promise<vo
   await getDatabaseClient().execute({ sql: "UPDATE managed_resources SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL", args: [resourceId] });
 }
 
-export async function markDomainActive(id: string, providerDomainId: string): Promise<void> {
-  await getDatabaseClient().execute({ sql: "UPDATE domains SET status = 'Active', provider_domain_id = ?, last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'Draft'", args: [providerDomainId, id] });
-}
-
 export async function reserveExecution(domainId: string, operationId: string): Promise<boolean> {
   const client = getDatabaseClient();
   const results = await client.batch([
@@ -139,13 +131,33 @@ export async function reserveExecution(domainId: string, operationId: string): P
 }
 
 export async function finishExecution(domainId: string, operationId: string, providerDomainId: string, dnsRecordId?: string): Promise<void> {
-  const client = getDatabaseClient();
-  await client.batch([{ sql: "UPDATE domains SET status = 'DNS Pending', provider_domain_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", args: [providerDomainId, domainId] }, { sql: "UPDATE operations SET status = 'completed', finished_at = CURRENT_TIMESTAMP WHERE id = ?", args: [operationId] }, { sql: "UPDATE operation_steps SET status = 'completed', finished_at = CURRENT_TIMESTAMP, external_resource_id = ? WHERE operation_id = ?", args: [providerDomainId, operationId] }, { sql: "INSERT INTO managed_resources (id, domain_id, provider, resource_type, external_id, external_name, created_by_operation_id, ownership_fingerprint) SELECT ?, id, provider, 'custom_domain', ?, fqdn, ?, ? FROM domains WHERE id = ?", args: [randomUUID(), providerDomainId, operationId, `${domainId}:${providerDomainId}`, domainId] }, { sql: "INSERT INTO managed_resources (id, domain_id, provider, resource_type, external_id, external_name, created_by_operation_id, ownership_fingerprint) SELECT ?, id, 'cloudflare', 'dns_record', ?, fqdn, ?, ? FROM domains WHERE id = ? AND ? <> ''", args: [randomUUID(), dnsRecordId ?? "", operationId, `${domainId}:${dnsRecordId ?? ""}`, domainId, dnsRecordId ?? ""] }], "write");
+  // Vercel の外部 ID は FQDN なので、削除済みの同名ドメインの行が UNIQUE に残っている。その行は新しいドメインへ付け替える。
+  const recordResource = (provider: string, resourceType: string, externalId: string) => ({
+    sql: `INSERT INTO managed_resources (id, domain_id, provider, resource_type, external_id, external_name, created_by_operation_id, ownership_fingerprint)
+          SELECT ?, id, ?, ?, ?, fqdn, ?, ? FROM domains WHERE id = ?
+          ON CONFLICT(provider, resource_type, external_id) DO UPDATE SET
+            domain_id = excluded.domain_id, external_name = excluded.external_name, created_by_operation_id = excluded.created_by_operation_id,
+            ownership_fingerprint = excluded.ownership_fingerprint, deleted_at = NULL
+          WHERE managed_resources.deleted_at IS NOT NULL`,
+    args: [randomUUID(), provider, resourceType, externalId, operationId, `${domainId}:${externalId}`, domainId],
+  });
+  const domain = await findManagedDomain(domainId);
+  if (!domain) throw new Error("domain_not_found");
+  const resources = [recordResource(domain.provider, "custom_domain", providerDomainId)];
+  if (dnsRecordId) resources.push(recordResource("cloudflare", "dns_record", dnsRecordId));
+  const results = await getDatabaseClient().batch([
+    ...resources,
+    { sql: "UPDATE domains SET status = 'DNS Pending', provider_domain_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", args: [providerDomainId, domainId] },
+    { sql: "UPDATE operations SET status = 'completed', finished_at = CURRENT_TIMESTAMP WHERE id = ?", args: [operationId] },
+    { sql: "UPDATE operation_steps SET status = 'completed', finished_at = CURRENT_TIMESTAMP, external_resource_id = ? WHERE operation_id = ?", args: [providerDomainId, operationId] },
+  ], "write");
+  if (results.slice(0, resources.length).some((result) => result.rowsAffected !== 1)) throw new Error("resource_already_managed");
 }
 
 export async function failExecution(domainId: string, operationId: string): Promise<void> { await getDatabaseClient().batch([{ sql: "UPDATE domains SET status = 'Failed', updated_at = CURRENT_TIMESTAMP WHERE id = ?", args: [domainId] }, { sql: "UPDATE operations SET status = 'failed', error_code = 'provider_request_failed', finished_at = CURRENT_TIMESTAMP WHERE id = ?", args: [operationId] }, { sql: "UPDATE operation_steps SET status = 'failed', finished_at = CURRENT_TIMESTAMP WHERE operation_id = ?", args: [operationId] }], "write"); }
 
-export async function updateDomainVerification(id: string, status: "Active" | "SSL Pending" | "DNS Pending"): Promise<void> { await getDatabaseClient().execute({ sql: "UPDATE domains SET status = ?, last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?", args: [status, id] }); }
+/** 確認に時間がかかる間に削除などが始まっていたら、その状態を上書きしない。 */
+export async function updateDomainVerification(id: string, status: "Active" | "SSL Pending" | "DNS Pending"): Promise<void> { await getDatabaseClient().execute({ sql: "UPDATE domains SET status = ?, last_checked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND status IN ('DNS Pending', 'SSL Pending')", args: [status, id] }); }
 
 export async function isOwnedManagedResource(domainId: string, externalName: string): Promise<boolean> {
   const result = await getDatabaseClient().execute({ sql: "SELECT 1 FROM managed_resources WHERE domain_id = ? AND external_name = ? AND deleted_at IS NULL LIMIT 1", args: [domainId, externalName] });
@@ -162,11 +174,13 @@ export async function markDomainDeleted(domainId: string, requestedBy = "admin")
   const domain = await findManagedDomain(domainId);
   if (!domain) throw new Error("domain_not_found");
   const operationId = randomUUID();
-  await client.batch([
-    { sql: "UPDATE domains SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL", args: [domainId] },
-    { sql: "UPDATE managed_resources SET deleted_at = CURRENT_TIMESTAMP WHERE domain_id = ? AND deleted_at IS NULL", args: [domainId] },
-    { sql: "INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by, finished_at) VALUES (?, ?, ?, 'delete', 'completed', ?, ?, CURRENT_TIMESTAMP)", args: [operationId, domainId, domain.fqdn, randomUUID(), requestedBy] },
+  // 下書きの削除と反映の開始が重なったときに、反映中の行を消して外部設定だけが残るのを防ぐ。
+  const [removed] = await client.batch([
+    { sql: "UPDATE domains SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND status <> 'Executing'", args: [domainId] },
+    { sql: "UPDATE managed_resources SET deleted_at = CURRENT_TIMESTAMP WHERE domain_id = ? AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM domains WHERE id = ? AND deleted_at IS NOT NULL)", args: [domainId, domainId] },
+    { sql: "INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by, finished_at) SELECT ?, id, fqdn, 'delete', 'completed', ?, ?, CURRENT_TIMESTAMP FROM domains WHERE id = ? AND deleted_at IS NOT NULL", args: [operationId, randomUUID(), requestedBy, domainId] },
   ], "write");
+  if (removed?.rowsAffected !== 1) throw new Error("domain_busy");
 }
 
 export async function listOperations() { const result = await getDatabaseClient().execute("SELECT fqdn, type, status, requested_by, started_at, finished_at FROM operations ORDER BY started_at DESC LIMIT 20"); return result.rows.map((row) => ({ fqdn: String(row.fqdn), type: String(row.type), status: String(row.status), requestedBy: String(row.requested_by), startedAt: String(row.started_at), finishedAt: row.finished_at ? String(row.finished_at) : null })); }
@@ -196,20 +210,20 @@ export async function createDraftDomain(input: {
   const id = randomUUID();
   const client = getDatabaseClient();
 
-  await client.execute({
-    sql: `INSERT INTO domains (id, label, fqdn, display_name, provider, provider_target_id, provider_target_name, status, delete_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'Draft', ?)`,
-    args: [id, label, fqdn, displayName, provider, input.providerTargetId, input.providerTargetName, deleteAt],
-  });
+  await client.batch([
+    {
+      sql: `INSERT INTO domains (id, label, fqdn, display_name, provider, provider_target_id, provider_target_name, status, delete_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Draft', ?)`,
+      args: [id, label, fqdn, displayName, provider, input.providerTargetId, input.providerTargetName, deleteAt],
+    },
+    {
+      sql: `INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by)
+            VALUES (?, ?, ?, 'create', 'completed', ?, ?)`,
+      args: [randomUUID(), id, fqdn, randomUUID(), input.requestedBy],
+    },
+  ], "write");
 
-  await client.execute({
-    sql: `INSERT INTO operations (id, domain_id, fqdn, type, status, idempotency_key, requested_by)
-          VALUES (?, ?, ?, 'create', 'completed', ?, ?)`,
-    args: [randomUUID(), id, fqdn, randomUUID(), input.requestedBy],
-  });
-
-  const domains = await listManagedDomains();
-  const created = domains.find((domain) => domain.id === id);
+  const created = await findManagedDomain(id);
   if (!created) throw new Error("Draft domain was not persisted.");
   return created;
 }

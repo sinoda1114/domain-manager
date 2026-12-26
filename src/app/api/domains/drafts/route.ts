@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { createDraftDomain } from "@/infrastructure/db/domain-repository";
 import { ensureProviderTarget, listProviderTargets } from "@/infrastructure/providers/targets";
-import { isAdmin } from "@/lib/auth";
+import { rejectUnlessAdmin } from "@/lib/auth";
 
 const inputSchema = z.object({
   label: z.string().min(1).max(63),
@@ -13,7 +13,8 @@ const inputSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
+  const rejection = await rejectUnlessAdmin(request);
+  if (rejection) return rejection;
 
   const input = inputSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) {

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { findManagedDomain, updateDomainDisplayName } from "@/infrastructure/db/domain-repository";
-import { isAdmin } from "@/lib/auth";
+import { rejectUnlessAdmin } from "@/lib/auth";
 
 const inputSchema = z.object({
   domainId: z.uuid(),
@@ -9,7 +9,8 @@ const inputSchema = z.object({
 });
 
 export async function PATCH(request: Request) {
-  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
+  const rejection = await rejectUnlessAdmin(request);
+  if (rejection) return rejection;
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "サービス名は1〜100文字で入力してください。" }, { status: 400 });
   const domain = await findManagedDomain(parsed.data.domainId);

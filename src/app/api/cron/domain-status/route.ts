@@ -30,6 +30,7 @@ export async function GET(request: Request) {
       if (!response.ok) throw new Error(`expiry_delete_failed:${response.status}`);
       return { fqdn: domain.fqdn, status: "deleted" };
     } catch (error) {
+      console.error("expiry_delete_failed", domain.fqdn, error instanceof Error ? error.message : error);
       await markDomainDeletionFailed(domain.id);
       throw error;
     }

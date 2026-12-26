@@ -1,6 +1,5 @@
 import { createHmac, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
 import { getServerEnv } from "@/lib/env";
 import { isGoogleAdmin, isGoogleAuthRequired } from "@/lib/google-auth";
 
@@ -42,6 +41,17 @@ export async function isAdmin(): Promise<boolean> {
   return isGoogleAdmin();
 }
 
-export async function requireAdmin(): Promise<void> {
-  if (!(await isAdmin())) redirect("/login");
+/** 同じ shinodev.com の別サブドメインは same-site 扱いで Cookie が届くため、SameSite だけでは防げない。 */
+export function isSameOriginRequest(request: Request): boolean {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (fetchSite) return fetchSite === "same-origin" || fetchSite === "none";
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  return URL.canParse(origin) && new URL(origin).host === request.headers.get("host");
+}
+
+/** 管理者の操作として受け付けられないときに、返すべき応答を作る。受け付けられるなら undefined。 */
+export async function rejectUnlessAdmin(request: Request): Promise<Response | undefined> {
+  if (!isSameOriginRequest(request)) return Response.json({ error: "この画面からの操作だけを受け付けます。" }, { status: 403 });
+  if (!(await isAdmin())) return Response.json({ error: "ログインが必要です。" }, { status: 401 });
 }
